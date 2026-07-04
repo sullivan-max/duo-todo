@@ -1,0 +1,147 @@
+%% Duo Todo — 跨设备同步核心时序图
+%% 包含：连接建立、房间加入、待办创建同步、拍一拍、心跳、断线重连
+
+sequenceDiagram
+    participant A as User A (PC)
+    participant SA as SyncClient A
+    participant WSS as WebSocket Server
+    participant Store as ServerProjectStore
+    participant Room as RoomManager
+    participant SB as SyncClient B
+    participant B as User B (手机)
+
+    %% === 阶段1: 连接建立 ===
+    rect rgb(240, 248, 255)
+    Note over A,Store: 阶段1: 应用启动 + 连接建立
+    A->>A: TodoStore constructor()
+    A->>A: load localStorage (projects, user)
+    A->>SA: new SyncClient(wsUrl, onMessage, onConnect)
+    SA->>WSS: WebSocket connect (/ws)
+    WSS-->>SA: connection open
+    SA->>SA: handleOpen() → flushQueue()
+    SA->>A: onConnect()
+    A->>SA: send({ type: 'hello', user: userA })
+    SA->>WSS: { type: 'hello', user: {...} }
+    WSS->>WSS: Store userA in ConnectionMeta
+    WSS->>Store: getAllProjects()
+    Store-->>WSS: Project[]
+    WSS-->>SA: { type: 'welcome', projects: [...] }
+    SA->>A: onMessage(welcome)
+    A->>A: mergeServerProjects() → merge into localStorage
+    end
+
+    %% === 阶段2: 加入项目房间 ===
+    rect rgb(255, 248, 240)
+    Note over A,Room: 阶段2: User A 进入项目
+    A->>A: setActiveProject('proj-001')
+    A->>SA: joinRoom('proj-001')
+    SA->>SA: joinedRooms.add('proj-001')
+    SA->>WSS: { type: 'join-room', projectId: 'proj-001' }
+    WSS->>Room: join(ws-A, 'proj-001')
+    WSS->>Store: getProject('proj-001')
+    Store-->>WSS: Project
+    WSS-->>SA: { type: 'sync-project', project: {...} }
+    SA->>A: onMessage(sync-project)
+    A->>A: Replace local project with server version
+    A->>A: saveProjects() → localStorage
+    end
+
+    %% === 阶段3: User B 通过邀请链接加入 ===
+    rect rgb(240, 255, 240)
+    Note over B,Room: 阶段3: User B 打开邀请链接加入
+    B->>B: App.tsx: parse #join=proj-001
+    B->>B: store.joinProject('proj-001')
+    B->>B: setActiveProject('proj-001')
+    B->>SB: joinRoom('proj-001')
+    SB->>WSS: { type: 'join-room', projectId: 'proj-001' }
+    WSS->>Room: join(ws-B, 'proj-001')
+    WSS->>Store: getProject('proj-001')
+    Store-->>WSS: Project (with user A's todos)
+    WSS-->>SB: { type: 'sync-project', project: {...} }
+    SB->>B: onMessage(sync-project)
+    B->>B: Merge project into localStorage
+    Note over B: B 现在能看到 A 创建的所有待办
+    end
+
+    %% === 阶段4: 创建待办 — 跨设备实时同步 ===
+    rect rgb(255, 245, 245)
+    Note over A,B: 阶段4: User A 创建待办 → B 实时收到
+    A->>A: addTodo('proj-001', '买牛奶', '', 'high')
+    A->>A: Update local projects array
+    A->>A: saveProjects() → localStorage
+    A->>SA: send({ type: 'project-update', project })
+    SA->>WSS: { type: 'project-update', project: {...} }
+    WSS->>Store: upsertProject(project)
+    Store->>Store: scheduleSave() → debounce 1s → data.json
+    WSS->>Room: broadcast('proj-001', msg, exclude=ws-A)
+    Room->>SB: { type: 'project-update', project: {...} }
+    SB->>B: onMessage(project-update)
+    B->>B: Replace local project
+    B->>B: saveProjects() → localStorage
+    B->>B: notify() → React re-render
+    Note over B: B 的页面实时显示新待办 ✨
+    end
+
+    %% === 阶段5: 拍一拍 ===
+    rect rgb(255, 255, 230)
+    Note over A,B: 阶段5: User A 拍一拍 B
+    A->>SA: send({ type: 'pat', projectId, fromUser: A, toUserId: B })
+    SA->>WSS: { type: 'pat', projectId, fromUser, toUserId }
+    WSS->>Room: broadcast('proj-001', msg)
+    Room->>SB: { type: 'pat', projectId, fromUser: A, toUserId: B }
+    SB->>B: onMessage(pat)
+    B->>B: Check toUserId === currentUser.id ✓
+    B->>B: Trigger patCallbacks → PatAnimation 🖐️
+    end
+
+    %% === 阶段6: 心跳 + 在线状态 ===
+    rect rgb(245, 240, 255)
+    Note over A,B: 阶段6: 在线状态保持
+    loop 每 3 秒
+        A->>SA: send({ type: 'presence', userId, nickname, avatar, projectId })
+        SA->>WSS: presence message
+        WSS->>Room: broadcast('proj-001', msg, exclude=ws-A)
+        Room->>SB: { type: 'presence', userId, nickname, avatar, projectId }
+        SB->>B: Update presenceMap → lastSeen = now
+    end
+    loop 每 2 秒 (客户端检查)
+        B->>B: Check presenceMap for entries > 8s
+        B->>B: Remove stale → notify()
+    end
+    end
+
+    %% === 阶段7: 断线重连 ===
+    rect rgb(255, 240, 240)
+    Note over SA,WSS: 阶段7: 网络断开 → 自动重连
+    Note over SA: 连接断开
+    SA->>SA: handleClose()
+    SA->>SA: reconnectAttempts = 1
+    SA->>SA: delay = min(1000 * 2^1, 10000) = 2000ms
+    SA->>A: onDisconnect() → UI shows "重连中..."
+    SA->>WSS: new WebSocket(url) [after 2s]
+    alt 重连成功
+        WSS-->>SA: connection open
+        SA->>SA: flushQueue() → send buffered messages
+        SA->>A: onConnect()
+        A->>SA: send({ type: 'hello', user: userA })
+        SA->>SA: Re-join all rooms from joinedRooms
+        Note over SA: reconnectAttempts = 0
+    else 重连失败
+        SA->>SA: reconnectAttempts++ → delay = 4000ms
+        SA->>SA: Retry... (max 10 attempts)
+        SA->>A: Fallback → BroadcastChannel mode
+    end
+    end
+
+    %% === 阶段8: 用户离开 ===
+    rect rgb(240, 240, 240)
+    Note over A,B: 阶段8: User A 关闭页面
+    A->>SA: disconnect() (beforeunload)
+    SA->>WSS: { type: 'presence-leave', userId, projectId }
+    WSS->>Room: broadcast('proj-001', msg)
+    Room->>SB: { type: 'presence-leave', userId }
+    SB->>B: Remove from presenceMap → notify()
+    SA->>WSS: ws.close()
+    WSS->>Room: removeConnection(ws-A)
+    Room->>Room: Remove ws-A from all rooms
+    end
