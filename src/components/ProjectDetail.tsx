@@ -11,7 +11,7 @@ export default function ProjectDetail({ project }: { project: Project }) {
   useStoreVersion();
   const user = store.getCurrentUser()!;
   const stats = getProjectStats(project);
-  const [showCopied, setShowCopied] = useState(false);
+  const [patDisabled, setPatDisabled] = useState(false);
   const [newTodoTitle, setNewTodoTitle] = useState('');
   const [newTodoDesc, setNewTodoDesc] = useState('');
   const [newTodoPriority, setNewTodoPriority] = useState<Priority>('medium');
@@ -45,7 +45,6 @@ export default function ProjectDetail({ project }: { project: Project }) {
     try {
       await navigator.clipboard.writeText(link);
     } catch {
-      // Fallback for older browsers
       const textArea = document.createElement('textarea');
       textArea.value = link;
       document.body.appendChild(textArea);
@@ -53,8 +52,15 @@ export default function ProjectDetail({ project }: { project: Project }) {
       document.execCommand('copy');
       document.body.removeChild(textArea);
     }
-    setShowCopied(true);
-    setTimeout(() => setShowCopied(false), 2000);
+    store.showToast('邀请链接已复制', 'success');
+  };
+
+  const handlePat = (): void => {
+    if (patDisabled || otherMembers.length === 0) return;
+    store.sendPat(project.id, otherMembers[0].id);
+    store.showToast(`已拍一拍 ${otherMembers[0].nickname}`, 'info');
+    setPatDisabled(true);
+    setTimeout(() => setPatDisabled(false), 2000);
   };
 
   const handleBack = (): void => {
@@ -119,36 +125,28 @@ export default function ProjectDetail({ project }: { project: Project }) {
               </div>
             );
           })}
-          {project.members.length < 2 && (
-            <div className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-xs text-white/60">
-              <span>邀请小伙伴加入 →</span>
-            </div>
-          )}
         </div>
 
-        {/* Invite link button */}
-        <button
-          onClick={handleCopyLink}
-          className="ml-auto flex items-center gap-1.5 rounded-full bg-white/20 px-4 py-2 text-sm font-medium text-white backdrop-blur-sm transition-all hover:bg-white/30 active:scale-95"
-        >
-          {showCopied ? (
-            <>✅ 已复制</>
-          ) : (
-            <>
-              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M10.172 13.828a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
-              </svg>
-              复制邀请链接
-            </>
-          )}
-        </button>
+        {/* Invite button — only show when project has space for another member */}
+        {project.members.length < 2 && (
+          <button
+            onClick={handleCopyLink}
+            className="ml-auto flex items-center gap-1.5 rounded-full bg-white/20 px-4 py-2 text-sm font-medium text-white backdrop-blur-sm transition-all hover:bg-white/30 active:scale-95"
+          >
+            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101" />
+              <path strokeLinecap="round" strokeLinejoin="round" d="M10.172 13.828a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+            </svg>
+            邀请小伙伴加入
+          </button>
+        )}
 
         {/* Pat button */}
         {otherMembers.length > 0 && (
           <button
-            onClick={() => store.sendPat(project.id, otherMembers[0].id)}
-            className="flex items-center gap-1.5 rounded-full bg-yellow-400/30 px-4 py-2 text-sm font-medium text-white backdrop-blur-sm transition-all hover:bg-yellow-400/40 active:scale-95"
+            onClick={handlePat}
+            disabled={patDisabled}
+            className={`flex items-center gap-1.5 rounded-full bg-yellow-400/30 px-4 py-2 text-sm font-medium text-white backdrop-blur-sm transition-all hover:bg-yellow-400/40 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed ${project.members.length >= 2 ? 'ml-auto' : ''}`}
             title={`拍一拍 ${otherMembers[0].nickname}`}
           >
             👋 拍一拍

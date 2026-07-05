@@ -67,9 +67,11 @@ export type SyncMessage =
   | { type: 'hello'; user: User }
   | { type: 'join-room'; projectId: string }
   | { type: 'leave-room'; projectId: string }
+  | { type: 'join-project'; projectId: string }
   // Server → Client: responses
   | { type: 'welcome'; projects: Project[] }
   | { type: 'sync-project'; project: Project }
+  | { type: 'join-project-result'; result: 'joined' | 'full' | 'not-found'; project?: Project }
   | { type: 'error'; message: string };
 
 /** Preset emoji avatars for user setup. */

@@ -122,6 +122,33 @@ function getProject(projectId) {
   return projectStore.get(projectId);
 }
 
+/** Get projects where the given user is a member or creator. */
+function getProjectsForUser(userId) {
+  if (!userId) return [];
+  return Array.from(projectStore.values()).filter(p =>
+    p.members.some(m => m.id === userId) || p.createdBy === userId
+  );
+}
+
+/** Migrate historical projects: ensure creator is in members array. */
+function migrateProjects() {
+  let changed = false;
+  for (const project of projectStore.values()) {
+    if (project.createdBy && !project.members.some(m => m.id === project.createdBy)) {
+      project.members.push({
+        id: project.createdBy,
+        nickname: '创建者',
+        avatar: '👤',
+      });
+      changed = true;
+    }
+  }
+  if (changed) {
+    persistToDisk();
+    console.log('[store] Migration: added creators to members');
+  }
+}
+
 // ---------------------------------------------------------------------------
 // RoomManager — Map<projectId, Set<WebSocket>>
 // ---------------------------------------------------------------------------
@@ -280,21 +307,25 @@ wss.on('connection', (ws) => {
       // --- Connection lifecycle ---
 
       case 'hello': {
-        // Store user identity in connection metadata
         meta.user = msg.user || null;
-        // Respond with all project data
-        ws.send(JSON.stringify({ type: 'welcome', projects: getAllProjects() }));
+        ws.send(JSON.stringify({ type: 'welcome', projects: getProjectsForUser(meta.user?.id) }));
         break;
       }
 
       case 'join-room': {
-        // Add connection to the project room
-        joinRoom(ws, msg.projectId);
-        // Send current project state if it exists on the server
         const project = getProject(msg.projectId);
-        if (project) {
-          ws.send(JSON.stringify({ type: 'sync-project', project }));
+        if (!project) {
+          ws.send(JSON.stringify({ type: 'error', message: '项目不存在' }));
+          break;
         }
+        const userId = meta.user?.id;
+        const isMember = project.members.some(m => m.id === userId) || project.createdBy === userId;
+        if (!isMember) {
+          ws.send(JSON.stringify({ type: 'error', message: '无权访问此项目' }));
+          break;
+        }
+        joinRoom(ws, msg.projectId);
+        ws.send(JSON.stringify({ type: 'sync-project', project }));
         break;
       }
 
@@ -303,9 +334,51 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      case 'join-project': {
+        const userId = meta.user?.id;
+        if (!userId) {
+          ws.send(JSON.stringify({ type: 'error', message: '请先设置用户信息' }));
+          break;
+        }
+        const project = getProject(msg.projectId);
+        if (!project) {
+          ws.send(JSON.stringify({ type: 'join-project-result', result: 'not-found' }));
+          break;
+        }
+        // Check if already a member
+        const alreadyMember = project.members.some(m => m.id === userId) || project.createdBy === userId;
+        if (!alreadyMember) {
+          if (project.members.length >= 2) {
+            ws.send(JSON.stringify({ type: 'join-project-result', result: 'full' }));
+            break;
+          }
+          // Add user to members
+          project.members.push({
+            id: userId,
+            nickname: meta.user.nickname,
+            avatar: meta.user.avatar,
+          });
+          upsertProject(project);
+          // Notify existing members
+          broadcastToRoom(msg.projectId, { type: 'project-update', project }, ws);
+        }
+        joinRoom(ws, msg.projectId);
+        ws.send(JSON.stringify({ type: 'join-project-result', result: 'joined', project }));
+        break;
+      }
+
       // --- Data mutations ---
 
       case 'project-update': {
+        const userId = meta.user?.id;
+        const existing = getProject(msg.project.id);
+        if (existing) {
+          const isMember = existing.members.some(m => m.id === userId) || existing.createdBy === userId;
+          if (!isMember) {
+            ws.send(JSON.stringify({ type: 'error', message: '无权修改此项目' }));
+            break;
+          }
+        }
         upsertProject(msg.project);
         broadcastToRoom(msg.project.id, msg, ws);
         break;
@@ -385,6 +458,7 @@ setInterval(() => {
 // ---------------------------------------------------------------------------
 
 loadFromDisk();
+migrateProjects();
 
 server.listen(PORT, () => {
   console.log(`[duo-todo] Server running on http://localhost:${PORT}`);

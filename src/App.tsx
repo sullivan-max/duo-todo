@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { store, useStoreVersion } from './store';
 import UserSetup from './components/UserSetup';
 import ProjectList from './components/ProjectList';
 import ProjectDetail from './components/ProjectDetail';
 import PatAnimation from './components/PatAnimation';
+import Toast from './components/Toast';
 
 /**
  * Root application component.
@@ -16,7 +17,6 @@ export default function App() {
   useStoreVersion();
   const user = store.getCurrentUser();
   const activeProjectId = store.getActiveProjectId();
-  const [joinError, setJoinError] = useState<string>('');
 
   // Process invite link from URL hash when user becomes available.
   useEffect(() => {
@@ -26,16 +26,16 @@ export default function App() {
     if (!match) return;
 
     const projectId = match[1];
-    const result = store.joinProject(projectId);
     // Clear the hash so a refresh doesn't re-trigger join.
     window.location.hash = '';
 
-    if (result === 'not-found') {
-      setJoinError('邀请链接无效或项目不存在');
-      setTimeout(() => setJoinError(''), 4000);
-    } else if (result === 'full') {
-      setJoinError('该项目已有 2 名成员，无法加入');
-      setTimeout(() => setJoinError(''), 4000);
+    // Check if user is already a member of this project locally
+    const localProject = store.getProject(projectId);
+    if (localProject && localProject.members.some(m => m.id === user.id)) {
+      store.setActiveProject(projectId);
+    } else {
+      // Request server-side join (handles validation, member addition, room join)
+      store.requestJoinProject(projectId);
     }
   }, [user]);
 
@@ -48,13 +48,6 @@ export default function App() {
         <div className="absolute -bottom-40 right-1/3 h-96 w-96 rounded-full bg-violet-400/20 blur-3xl" />
       </div>
 
-      {/* Join error toast */}
-      {joinError && (
-        <div className="fixed top-6 left-1/2 z-50 -translate-x-1/2 animate-slide-up rounded-xl bg-red-500 px-6 py-3 text-sm font-medium text-white shadow-lg">
-          {joinError}
-        </div>
-      )}
-
       {/* Main content */}
       <div className="relative z-10">
         {!user ? (
@@ -65,6 +58,9 @@ export default function App() {
           <ProjectList />
         )}
       </div>
+
+      {/* Global toast notifications */}
+      <Toast />
 
       {/* Global pat animation overlay */}
       <PatAnimation />

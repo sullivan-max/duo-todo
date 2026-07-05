@@ -19,6 +19,12 @@ const PRESENCE_CHECK_INTERVAL_MS = 2000;
 type Listener = () => void;
 type PatCallback = (fromUser: User) => void;
 
+interface ToastState {
+  message: string;
+  type: 'info' | 'error' | 'success';
+  id: number;
+}
+
 interface PresenceInfo {
   user: User;
   lastSeen: number;
@@ -43,6 +49,9 @@ class TodoStore {
   private patCallbacks: Set<PatCallback> = new Set();
   private presenceMap: Map<string, PresenceInfo> = new Map();
   private version = 0;
+  private toast: ToastState | null = null;
+  private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private toastIdCounter = 0;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private presenceCheckTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -186,7 +195,7 @@ class TodoStore {
   private handleSyncMessage(msg: SyncMessage): void {
     switch (msg.type) {
       case 'welcome': {
-        // Merge server project data into local (server takes precedence)
+        const serverIds = new Set(msg.projects.map(p => p.id));
         for (const serverProject of msg.projects) {
           const idx = this.projects.findIndex((p) => p.id === serverProject.id);
           if (idx >= 0) {
@@ -194,6 +203,14 @@ class TodoStore {
           } else {
             this.projects.push(serverProject);
           }
+        }
+        // Remove stale projects: not returned by server AND user is not member/creator
+        if (this.currentUser) {
+          this.projects = this.projects.filter(p =>
+            serverIds.has(p.id) ||
+            p.members.some(m => m.id === this.currentUser!.id) ||
+            p.createdBy === this.currentUser!.id
+          );
         }
         this.saveProjects();
         this.notify();
@@ -208,6 +225,24 @@ class TodoStore {
           this.projects.push(msg.project);
         }
         this.saveProjects();
+        this.notify();
+        break;
+      }
+      case 'join-project-result': {
+        if (msg.result === 'joined' && msg.project) {
+          const idx = this.projects.findIndex((p) => p.id === msg.project!.id);
+          if (idx >= 0) {
+            this.projects[idx] = msg.project;
+          } else {
+            this.projects.push(msg.project);
+          }
+          this.saveProjects();
+          this.setActiveProject(msg.project.id);
+        } else if (msg.result === 'full') {
+          this.showToast('该项目已有 2 名成员，无法加入', 'error');
+        } else if (msg.result === 'not-found') {
+          this.showToast('邀请链接无效或项目不存在', 'error');
+        }
         this.notify();
         break;
       }
@@ -468,6 +503,15 @@ class TodoStore {
     return 'joined';
   }
 
+  /**
+   * Request to join a project via the server. Used when the project is not
+   * in the local store (e.g., user clicked an invite link for the first time).
+   * The result is handled in the 'join-project-result' sync message handler.
+   */
+  requestJoinProject(projectId: string): void {
+    this.sendToServer({ type: 'join-project', projectId });
+  }
+
   /** Build a shareable invite URL for the given project. */
   getInviteLink(project: Project): string {
     const base = window.location.origin + window.location.pathname;
@@ -603,6 +647,24 @@ class TodoStore {
       fromUser: this.currentUser,
       toUserId,
     });
+  }
+
+  /** Show a toast message that auto-dismisses after 3 seconds. */
+  showToast(message: string, type: 'info' | 'error' | 'success' = 'info'): void {
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+    }
+    this.toast = { message, type, id: ++this.toastIdCounter };
+    this.toastTimer = setTimeout(() => {
+      this.toast = null;
+      this.notify();
+    }, 3000);
+    this.notify();
+  }
+
+  /** Get the current toast state (null if none). */
+  getToast(): ToastState | null {
+    return this.toast;
   }
 
   onPat(callback: PatCallback): () => void {
