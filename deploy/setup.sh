@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-# Duo Todo 一键部署脚本 (腾讯云轻量服务器)
+# Duo Todo 一键部署脚本 (腾讯云轻量服务器 - 国内优化版)
 # 用法: bash setup.sh
 # ============================================================
 
@@ -20,6 +20,7 @@ fi
 # 2. 安装 Node.js (如果未安装)
 if ! command -v node &> /dev/null; then
   echo "📦 安装 Node.js 22..."
+  apt-get update -qq
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
   apt-get install -y nodejs
   echo "✅ Node.js 安装完成: $(node -v)"
@@ -27,7 +28,12 @@ else
   echo "✅ Node.js 已安装: $(node -v)"
 fi
 
-# 3. 安装 pm2 (进程管理)
+# 3. 配置 npm 国内镜像
+echo "📦 配置 npm 国内镜像..."
+npm config set registry https://registry.npmmirror.com
+echo "✅ npm 镜像已配置"
+
+# 4. 安装 pm2 (进程管理)
 if ! command -v pm2 &> /dev/null; then
   echo "📦 安装 pm2..."
   npm install -g pm2
@@ -36,7 +42,7 @@ else
   echo "✅ pm2 已安装"
 fi
 
-# 4. 安装 git (如果未安装)
+# 5. 安装 git (如果未安装)
 if ! command -v git &> /dev/null; then
   echo "📦 安装 git..."
   apt-get update && apt-get install -y git
@@ -45,32 +51,40 @@ else
   echo "✅ git 已安装"
 fi
 
-# 5. 克隆/更新代码
+# 6. 克隆/更新代码（优先用 GitHub 直连，失败则用代理）
 APP_DIR="/opt/duo-todo"
 if [ -d "$APP_DIR" ]; then
   echo "📥 更新代码..."
   cd "$APP_DIR"
   git pull origin main 2>/dev/null || git pull origin master 2>/dev/null || echo "⚠️ git pull 失败，使用现有代码"
 else
-  echo "📥 克隆代码..."
-  git clone https://github.com/sullivan-max/duo-todo.git "$APP_DIR"
+  echo "📥 克隆代码（尝试直连 GitHub）..."
+  if git clone https://github.com/sullivan-max/duo-todo.git "$APP_DIR" 2>/dev/null; then
+    echo "✅ GitHub 直连成功"
+  else
+    echo "⚠️ GitHub 直连失败，尝试代理..."
+    git clone https://ghproxy.com/https://github.com/sullivan-max/duo-todo.git "$APP_DIR" || \
+    git clone https://mirror.ghproxy.com/https://github.com/sullivan-max/duo-todo.git "$APP_DIR" || \
+    { echo "❌ 代码克隆失败，请检查网络或手动下载代码"; exit 1; }
+    echo "✅ 通过代理克隆成功"
+  fi
   cd "$APP_DIR"
 fi
 
-# 6. 安装前端依赖并构建
+# 7. 安装前端依赖并构建
 echo "🔨 安装前端依赖并构建..."
 npm install
 npm run build
 echo "✅ 前端构建完成"
 
-# 7. 安装服务器依赖
+# 8. 安装服务器依赖
 echo "🔨 安装服务器依赖..."
 cd server
 npm install --omit=dev
 cd ..
 echo "✅ 服务器依赖安装完成"
 
-# 8. 用 pm2 启动/重启服务
+# 9. 用 pm2 启动/重启服务
 echo "🚀 启动服务..."
 pm2 delete duo-todo 2>/dev/null || true
 pm2 start server/index.js --name duo-todo
@@ -78,7 +92,7 @@ pm2 save
 pm2 startup 2>/dev/null || true
 echo "✅ 服务已启动"
 
-# 9. 获取服务器公网 IP
+# 10. 获取服务器公网 IP
 PUBLIC_IP=$(curl -s http://metadata.tencentyun.com/latest/meta-data/public-ipv4 2>/dev/null || curl -s ifconfig.me 2>/dev/null || echo "服务器IP")
 
 echo ""
